@@ -1,4 +1,4 @@
-# Dolphy plugins — 5 diagnostics tools
+# Dolphy plugins — 6 plugins (5 diagnostics + All Off IR)
 
 Fetched the Telegram post you linked ([Dolphy app / 188](https://t.me/Dolphy_app_official/188)):
 that post is **Dolphy 2.8 source** (`Dolphy-2.8-sources.zip`), posted because the
@@ -9,7 +9,7 @@ written against the **public Dolphy plugin API docs** (a mirror from the project
 ## Download
 
 - **All 5 in one zip:** https://github.com/muqeetdag/begonia-kernel-builder-ci/raw/arena/e6a7775e-begonia-kernel-builder-ci/releases/Dolphy-Plugins-v1.zip
-  (15 KB, sha256 `396abf44ea07e7dc7d70282974d5221a3f5bca9e51eef7e759ddb1a933c825ac`)
+  (15 KB, sha256 `bb77d74fb0a8ab0da30e7d34730f27f3e1c3bbf32fbd247108a831a706d858e5`)
 
 Pick a single `.dolphyplugin` straight from `dolphy-plugins/` in this repo, e.g.
 https://github.com/muqeetdag/begonia-kernel-builder-ci/blob/arena/e6a7775e-begonia-kernel-builder-ci/dolphy-plugins/dolphy_radio_doctor.dolphyplugin
@@ -29,9 +29,17 @@ https://github.com/muqeetdag/begonia-kernel-builder-ci/blob/arena/e6a7775e-begon
 | `dolphy_nfc_cardinfo.dolphyplugin` | `dolphy_nfc_cardinfo` | Read-only NFC tag inspector: capabilities, protocols (NFC-A/B/F/V, ISO-DEP), NDEF text/URI records | — |
 | `dolphy_device_atlas.dolphyplugin` | `dolphy_device_atlas` | Battery, sensors, hardware features, permissions — "what can this phone actually do" | — |
 | `dolphy_subnet_calc.dolphyplugin` | `dolphy_subnet_calc` | CIDR calculator: network, broadcast, netmask, wildcard, host range, usable count | — |
+| `dolphy_all_off.dolphyplugin` | `dolphy_all_off` | **One-tap All Off (IR)** — reads the 645 power/off signals from Dolphy's universal IR files (TV 317, Audio 122, AC 137, Projector 69; optional +800 from `tv_best_remotes`) and sends them in sequence through `irTransmit()`. Shows an honest emitter/USB-dongle check first. | — |
 
-Everything is read-only diagnostics. No plugin here jams radios, floods packets,
-writes to tags, runs shell/root, or calls any third-party server.
+Five of the plugins are read-only diagnostics. The sixth, **All Off (IR)**, is a remote control:
+it sends power-off IR frames through Dolphy's own `ConsumerIrManager`/USB IR path. Point it at
+your own room's devices. No plugin here jams radios, floods packets (an IR remote sends the
+same power-off code a normal remote sends, once per device family, with a gap), writes to NFC
+tags, runs shell/root, or calls any third-party server.
+
+**All Off (IR) hardware note:** most modern phones have no IR emitter (`irHasEmitter()` false).
+It also works with a ZaZa/Tiqiaa or ElkSmart USB IR dongle, which Dolphy's `IrBackend` routes
+through automatically. Without either, the plugin says so instead of silently doing nothing.
 
 ## Install
 
@@ -48,14 +56,14 @@ keeps an error log; you can also toggle the plugin off in the plugin manager.
 
 There is no Android emulator in this environment, so verification was static + simulated:
 
-- **Syntax**: all 5 parse with Python 3.11 `ast.parse`.
+- **Syntax**: all 6 parse with Python 3.11 `ast.parse`.
 - **Manifest rules**: metadata at top of file, `__id__` matches `[a-z0-9_-]{1,64}`,
   `__permissions__` is a list, file is UTF-8 `.dolphyplugin` (well under the 48 MiB cap).
 - **Runtime harness**: each plugin is executed against a fake Dolphy host that mocks
   `BasePlugin`, `UiFactory` (every `ui.*` builder from the docs) and `api.getDevice()`
-  / `api.getAndroid()`. All 5 load, register a module, render every `screen_*`, and run
+  / `api.getAndroid()`. All 6 load, register a module, render every `screen_*`, and run
   their callbacks (`start_scan`, `run_ping`, `run_ports`, `read_ndef`, `reload`, `compute`,
-  …) without raising. **5 / 5 passed.**
+  …) without raising. **6 / 6 passed.**
 
 What is *not* verified: behaviour against a real handset's radio stack. The plugin code
 is defensive (every bridge call in try/except, capability checks before scans), but the
