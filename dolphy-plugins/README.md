@@ -6,6 +6,20 @@ author's GitHub account was suspended (the GitHub repo now 404s). So these plugi
 written against the **public Dolphy plugin API docs** (a mirror from the project's own
 `docs/plugins.html`) and the official `plugin-examples/` files.
 
+## Download
+
+- **All 5 in one zip:** https://github.com/muqeetdag/begonia-kernel-builder-ci/raw/arena/e6a7775e-begonia-kernel-builder-ci/releases/Dolphy-Plugins-v1.zip
+  (15 KB, sha256 `396abf44ea07e7dc7d70282974d5221a3f5bca9e51eef7e759ddb1a933c825ac`)
+
+Pick a single `.dolphyplugin` straight from `dolphy-plugins/` in this repo, e.g.
+https://github.com/muqeetdag/begonia-kernel-builder-ci/blob/arena/e6a7775e-begonia-kernel-builder-ci/dolphy-plugins/dolphy_radio_doctor.dolphyplugin
+— open it on the phone with Dolphy.
+
+> Host note: GoFile / Dropbox uploads are unreachable from this sandbox, so the files are
+> served from the repo's own `releases/` and `dolphy-plugins/` folders (GitHub raw links).
+> The `releases/` uploads are committed with `git add -f` because the repo `.gitignore` skips
+> binary artefacts.
+
 ## What's here
 
 | `file` | id | what it does | permissions |
