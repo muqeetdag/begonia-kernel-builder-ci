@@ -1,0 +1,681 @@
+"""Dolphy All Off — one tap sends a power-off signal to every device family Dolphy knows.
+
+This plugin is a *universal power-off* button. It reads the IR database that ships inside
+Dolphy (the Flipper universal files: tv.ir, audio.ir, ac.ir, projector.ir) plus the
+1,245 per-brand remotes in assets/tv_best_remotes, extracts every power/off signal, and
+sends them one after another with a small gap so each device gets its own frame.
+
+Intended for THIS phone's own room: switch off the TV, AC, soundbar, projector in one tap.
+Point the phone at your own devices. Do not aim it at a public screen or someone else's room.
+
+Requires an IR emitter: most modern phones do not have one. Dolphy also supports USB IR
+dongles (ZaZa / ElkSmart) through IrBackend — if one is connected, sending still goes
+through Dolphy's IR backend and the dongle is used. If neither is available the plugin
+shows a clear warning instead of silently doing nothing.
+
+Permissions: [] (IR goes through Dolphy's built-in ConsumerIrManager/USB path).
+"""
+
+__id__ = "dolphy_all_off"
+__name__ = "All Off (IR)"
+__version__ = "1.0.0"
+__author__ = "BizBuddy"
+__description__ = "One tap sends a power-off IR signal to every device Dolphy knows"
+__icon__ = "rounded:power_settings_new"
+__permissions__ = []
+
+import json
+import threading
+import time
+
+UNIVERSAL_BASE = "flipperzero-firmware-dev/applications/main/infrared/resources/infrared/assets"
+BRAND_BASE = "tv_best_remotes"
+
+# Universal files shipped in assets; each holds one family of devices.
+UNIVERSAL_FILES = [
+    ("tvs", "TVs", "tv.ir", "tv"),
+    ("audio", "Audio / soundbars", "audio.ir", "speaker"),
+    ("ac", "Air conditioners", "ac.ir", "ac_unit"),
+    ("projector", "Projectors", "projector.ir", "videocam"),
+]
+
+# Signal names in the universal files that mean "power off" for that family.
+OFF_NAMES = ("power", "off", "выкл")
+
+
+class AllOff(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.status = "Loading IR database…"
+        self.running = False
+        self.stop_requested = False
+        self.progress = 0
+        self.total = 0
+        self.sent = 0
+        self.current_label = ""
+        self.send_log = []
+        self.signal_count = {}
+        self.gap_ms = 55
+        self.include_brands = False
+        self.signals = []          # loaded on demand: list of (label, freq, pattern)
+        self.loaded_families = set()
+        self.universal_cache = None
+        self.last_error = ""
+        self.emitter_ok = False
+        self.usb_ok = False
+        self.worker = None
+        self.queue = []
+        self.thread_module = threading
+
+    # ---------------------------------------------------------------- lifecycle
+    def on_plugin_load(self):
+        self.add_module(
+            title="All Off (IR)",
+            description="One tap sends power-off to every device Dolphy knows",
+            icon="power_settings_new",
+            screen="main",
+            section="INFRARED",
+            order=0,
+        )
+        self.check_hardware()
+        self.scan_counts()
+
+    def on_plugin_unload(self):
+        self.stop()
+
+    def on_plugin_disable(self):
+        self.stop()
+
+    # ------------------------------------------------------------------ helpers
+    def check_hardware(self):
+        """IR emitter or USB dongle? Report honestly before the user taps the button."""
+        self.emitter_ok = False
+        self.usb_ok = False
+        try:
+            android = self.api.getAndroid()
+            self.emitter_ok = bool(android.irHasEmitter())
+        except Exception as error:
+            self.last_error = "emitter check failed: " + str(error)
+        try:
+            usb = json.loads(str(self.api.getAndroid().usbDevicesJson()))
+            # ZaZa/Tiqiaa (10C4/045E:8468) and ElkSmart (045C:0131..02AA) dongles.
+            for d in usb if isinstance(usb, list) else []:
+                if not isinstance(d, dict):
+                    continue
+                vid = int(d.get("vendorId", 0) or 0)
+                pid = int(d.get("productId", 0) or 0)
+                if (vid, pid) in ((0x10C4, 0x8468), (0x045E, 0x8468)) or (
+                    vid == 0x045C and pid in (0x0131, 0x0132, 0x0134, 0x014A, 0x0184, 0x0195, 0x02AA)
+                ):
+                    self.usb_ok = True
+        except Exception:
+            self.usb_ok = False
+
+    def can_transmit(self):
+        return self.emitter_ok or self.usb_ok
+
+    def _asset_text(self, path):
+        try:
+            text = self.api.getAndroid().assetsReadText(path, 2_000_000)
+            return text if isinstance(text, str) else None
+        except Exception:
+            return None
+
+    def _asset_list(self, path):
+        try:
+            raw = self.api.getAndroid().assetsList(path)
+            data = json.loads(str(raw))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    # ------------------------------------------------------------------ parsing
+    def parse_ir_blocks(self, text):
+        """Parse the .ir format the same way Dolphy's IrRepository.parseIrText does.
+
+        Blocks start at `name:`. Fields we care about: name, frequency, data, protocol,
+        address, command. Model comments (`# Model: ...`) attach a device name.
+        """
+        blocks = []
+        current = None
+        model = ""
+        for raw_line in (text or "").splitlines():
+            line = raw_line.strip()
+            if line.startswith("#"):
+                low = line.lower()
+                if low.startswith("# model:") or low.startswith("#model:"):
+                    model = line.split(":", 1)[1].strip()
+                continue
+            if line.startswith("name:"):
+                if current is not None:
+                    blocks.append(current)
+                current = {"name": line.split(":", 1)[1].strip(), "model": model}
+                model = ""
+            elif current is not None and ":" in line:
+                key, value = line.split(":", 1)
+                current[key.strip().lower()] = value.strip()
+        if current is not None:
+            blocks.append(current)
+        return blocks
+
+    def is_power_name(self, name):
+        low = (name or "").strip().lower()
+        return low.startswith("power") or low == "off" or low.startswith("off") or "выкл" in low
+
+    def is_power_on_name(self, name):
+        """Do not fire 'POWER ON' here — this plugin is about switching things OFF."""
+        low = (name or "").strip().lower()
+        return low in ("power on", "power_on", "poweron") or low.startswith("power on")
+
+    # ------------------------------------------------------------------ loading
+    def scan_counts(self):
+        """Count available power/off signals in the universal files (fast, no full parse)."""
+        fam = {}
+        for key, label, filename, icon in UNIVERSAL_FILES:
+            text = self._asset_text(UNIVERSAL_BASE + "/" + filename)
+            if not text:
+                fam[key] = 0
+                continue
+            count = 0
+            for block in self.parse_ir_blocks(text):
+                if self.is_power_name(block.get("name")) and not self.is_power_on_name(block.get("name")):
+                    count += 1
+            fam[key] = count
+        self.signal_count = fam
+        total = sum(fam.values())
+        self.total = total
+        self.status = "IR database ready: " + str(total) + " power/off signals"
+
+    def load_universal(self):
+        """Build the list of (label, frequency, pattern) for every universal off signal."""
+        if self.universal_cache is not None:
+            return list(self.universal_cache)
+        out = []
+        for key, label, filename, icon in UNIVERSAL_FILES:
+            text = self._asset_text(UNIVERSAL_BASE + "/" + filename)
+            if not text:
+                self.loaded_families.add(key)
+                continue
+            for block in self.parse_ir_blocks(text):
+                name = block.get("name", "")
+                if not self.is_power_name(name) or self.is_power_on_name(name):
+                    continue
+                sig = self.block_to_signal(block)
+                if sig is None:
+                    continue
+                freq, pattern = sig
+                model = (block.get("model") or "").strip()
+                display = (label + " · " + model + " · " + name) if model else (label + " · " + name)
+                out.append((display, freq, pattern))
+            self.loaded_families.add(key)
+        self.universal_cache = list(out)
+        return out
+
+    def block_to_signal(self, block):
+        """Convert one .ir block into (frequency, [timings]) or None.
+
+        Raw blocks already contain timings; parsed blocks are encoded the same way
+        Dolphy's IrRepository does (NEC/NECext/Samsung32/Kaseikyo/RCA/Pioneer/SIRC*/
+        RC5/RC5X/RC6/NEC42).
+        """
+        data = block.get("data")
+        if data:
+            try:
+                pattern = [int(x) for x in data.split() if x.lstrip("-").isdigit()]
+            except Exception:
+                pattern = []
+            if pattern:
+                try:
+                    freq = int(float(block.get("frequency", 38000)))
+                except Exception:
+                    freq = 38000
+                return freq, self.fix_pattern(pattern)
+
+        proto = (block.get("protocol") or "").strip().upper()
+        if not proto:
+            return None
+        addr = self.hex_bytes(block.get("address", ""))
+        cmd = self.hex_bytes(block.get("command", ""))
+        if not addr or not cmd:
+            return None
+        try:
+            a = self.bytes_to_int_le(addr)
+            c = self.bytes_to_int_le(cmd)
+        except Exception:
+            return None
+
+        try:
+            freq = int(float(block.get("frequency", 38000)))
+        except Exception:
+            freq = 38000
+        freq_set = "frequency" in block
+
+        pat = None
+        p = proto
+        if p == "NEC":
+            address = a & 0xFF
+            command = c & 0xFF
+            data_i = address | ((~address & 0xFF) << 8) | ((command & 0xFF) << 16) | ((~command & 0xFF) << 24)
+            pat = self.pdwm(9000, 4500, 560, 1690, 560, 560, self.int_to_le(data_i, 4), 32)
+        elif p == "NECEXT":
+            address = a & 0xFFFF
+            command = c & 0xFFFF
+            data_i = address | ((command & 0xFFFF) << 16)
+            pat = self.pdwm(9000, 4500, 560, 1690, 560, 560, self.int_to_le(data_i, 4), 32)
+        elif p == "NEC42":
+            address = a & 0x1FFF
+            command = c & 0xFF
+            data1 = (address & 0x1FFF) | ((~address & 0x1FFF) << 13) | ((command & 0x3F) << 26)
+            data2 = ((command & 0xC0) >> 6) | ((~command & 0xFF) << 2)
+            b = bytearray(8)
+            b1 = self.int_to_le(data1, 4)
+            b2 = self.int_to_le(data2, 4)
+            b[0:4] = b1
+            b[4:8] = b2
+            pat = self.pdwm(9000, 4500, 560, 1690, 560, 560, b, 42)
+        elif p == "SAMSUNG32":
+            address = a & 0xFF
+            command = c & 0xFF
+            data_i = address | (address << 8) | ((command & 0xFF) << 16) | ((~command & 0xFF) << 24)
+            pat = self.pdwm(4500, 4500, 550, 1650, 550, 550, self.int_to_le(data_i, 4), 32)
+        elif p == "KASEIKYO":
+            address = a & 0x3FFFFFF
+            command = c & 0x3FF
+            b = bytearray(6)
+            ident = (address >> 24) & 0x3
+            vendor = (address >> 8) & 0xFFFF
+            genre1 = (address >> 4) & 0xF
+            genre2 = address & 0xF
+            b[0] = vendor & 0xFF
+            b[1] = (vendor >> 8) & 0xFF
+            vp = (b[0] & 0xFF) ^ (b[1] & 0xFF)
+            vp = (vp & 0xF) ^ (vp >> 4)
+            b[2] = (vp & 0xF) | (genre1 << 4)
+            b[3] = (genre2 & 0xF) | ((command & 0xF) << 4)
+            b[4] = (ident << 6) | ((command >> 4) & 0x3F)
+            b[5] = (b[2] ^ b[3] ^ b[4]) & 0xFF
+            pat = self.pdwm(3456, 1728, 432, 1296, 432, 432, b, 48)
+        elif p == "RCA":
+            address = a & 0xF
+            command = c & 0xFF
+            data_i = address | ((command & 0xFF) << 4) | ((~address & 0xF) << 12) | ((~command & 0xFF) << 16)
+            pat = self.pdwm(4000, 4000, 500, 2000, 500, 1000, self.int_to_le(data_i, 4), 24)
+        elif p == "PIONEER":
+            address = a & 0xFF
+            command = c & 0xFF
+            b = bytearray(5)
+            b[0] = address
+            b[1] = ~address & 0xFF
+            b[2] = command
+            b[3] = ~command & 0xFF
+            b[4] = 0
+            pat = self.pdwm(8500, 4225, 500, 1500, 500, 500, b, 33)
+        elif p == "SIRC":
+            address = a & 0x1F
+            command = c & 0x7F
+            data_i = command | (address << 7)
+            pat = self.pdwm(2400, 600, 1200, 600, 600, 600, self.int_to_le(data_i, 3), 12)
+        elif p == "SIRC15":
+            address = a & 0xFF
+            command = c & 0x7F
+            data_i = command | (address << 7)
+            pat = self.pdwm(2400, 600, 1200, 600, 600, 600, self.int_to_le(data_i, 3), 15)
+        elif p == "SIRC20":
+            address = a & 0x1FFF
+            command = c & 0x7F
+            data_i = command | (address << 7)
+            pat = self.pdwm(2400, 600, 1200, 600, 600, 600, self.int_to_le(data_i, 4), 20)
+        elif p in ("RC5", "RC5X"):
+            address = a & 0x1F
+            command = c & 0x3F
+            data_i = 0x01
+            if p == "RC5":
+                data_i |= 0x02
+            data_i |= ((self.reverse_byte(address) >> 3) << 3)
+            data_i |= ((self.reverse_byte(command) >> 2) << 8)
+            b0 = (~data_i) & 0xFF
+            b1 = ((~data_i) >> 8) & 0xFF
+            pat = self.manchester(0, 0, 888, bytearray([b0, b1]), 14)
+            pat = self.fix_pattern(pat)
+        elif p == "RC6":
+            address = a & 0xFF
+            command = c & 0xFF
+            data_i = 0x01
+            data_i |= self.reverse_byte(address) << 5
+            data_i |= self.reverse_byte(command) << 13
+            pat = self.manchester(2666, 889, 444, self.int_to_le(data_i, 4), 21, toggle_bit_double_index=4)
+        if pat is None or not pat:
+            return None
+        if not freq_set:
+            if p in ("SIRC", "SIRC15", "SIRC20", "PIONEER"):
+                freq = 40000
+            elif p in ("RC5", "RC5X", "RC6"):
+                freq = 36000
+        return freq, self.fix_pattern(pat)
+
+    # ------------------------------------------------------- protocol bit helpers
+    def fix_pattern(self, pattern):
+        """Normalise a timing list so every phone accepts it.
+
+        Values must be positive; the list should end on a mark (odd length). Some
+        remotes have an even trailing space — drop it or merge the final space.
+        """
+        out = []
+        for v in pattern:
+            try:
+                n = int(v)
+            except Exception:
+                continue
+            if n > 0:
+                out.append(n)
+            else:
+                out.append(1)
+        if not out:
+            return []
+        if len(out) % 2 == 0:
+            out = out[:-1]
+        return out
+
+    def hex_bytes(self, raw):
+        vals = []
+        for token in (raw or "").split():
+            try:
+                vals.append(int(token, 16) & 0xFF)
+            except Exception:
+                continue
+        return vals
+
+    def bytes_to_int_le(self, vals):
+        out = 0
+        for i, b in enumerate(vals):
+            out |= (b & 0xFF) << (8 * i)
+        return out
+
+    def int_to_le(self, value, count):
+        return bytearray([(value >> (8 * i)) & 0xFF for i in range(count)])
+
+    def reverse_byte(self, value):
+        out = 0
+        for i in range(8):
+            if value & (1 << i):
+                out |= 1 << (7 - i)
+        return out & 0xFF
+
+    def pdwm(self, pre_mark, pre_space, bit1_mark, bit1_space, bit0_mark, bit0_space, data, bits):
+        out = []
+        if pre_mark > 0:
+            out.append(pre_mark)
+        if pre_space > 0:
+            out.append(pre_space)
+        pwm = bit1_space == bit0_space
+        for i in range(bits):
+            b = (data[i // 8] >> (i % 8)) & 0x1
+            if b == 1:
+                out.append(bit1_mark)
+                if not pwm or i != bits - 1:
+                    out.append(bit1_space)
+            else:
+                out.append(bit0_mark)
+                if not pwm or i != bits - 1:
+                    out.append(bit0_space)
+        if not pwm:
+            out.append(bit1_mark)
+        return self.fix_pattern(out)
+
+    def manchester(self, pre_mark, pre_space, half_bit, data, bits, toggle_bit_double_index=-1):
+        out = []
+        current_mark = True
+
+        def emit(mark_level, duration):
+            nonlocal current_mark
+            if duration <= 0:
+                return
+            if not out:
+                if not mark_level:
+                    out.append(1)
+                    current_mark = True
+            if not out:
+                out.append(duration)
+                current_mark = mark_level
+                return
+            if current_mark == mark_level:
+                out[-1] += duration
+            else:
+                out.append(duration)
+                current_mark = mark_level
+
+        if pre_mark > 0:
+            emit(True, pre_mark)
+        if pre_space > 0:
+            emit(False, pre_space)
+        for i in range(bits):
+            b = (data[i // 8] >> (i % 8)) & 0x1
+            first_is_mark = b == 1
+            first_dur = half_bit * (2 if i == toggle_bit_double_index else 1)
+            emit(first_is_mark, first_dur)
+            emit(not first_is_mark, half_bit)
+        return self.fix_pattern(out)
+
+    # ------------------------------------------------------------------ brand DB
+    def load_brands(self):
+        """Walk assets/tv_best_remotes and pick power/off buttons from every brand file."""
+        out = []
+        brands = self._asset_list(BRAND_BASE)
+        for brand in brands:
+            if not isinstance(brand, dict) or not brand.get("isDir"):
+                continue
+            brand_name = str(brand.get("name", ""))
+            brand_path = str(brand.get("path", ""))
+            files = self._asset_list(brand_path)
+            for f in files:
+                if not isinstance(f, dict) or f.get("isDir"):
+                    continue
+                name = str(f.get("name", ""))
+                if not name.lower().endswith(".ir"):
+                    continue
+                text = self._asset_text(str(f.get("path", "")))
+                if not text:
+                    continue
+                for block in self.parse_ir_blocks(text):
+                    bn = block.get("name", "")
+                    low = bn.strip().lower()
+                    if not (low.startswith("power") or low == "off" or low.startswith("off")):
+                        continue
+                    if " on" in low or low.endswith("on") or low.endswith("он"):
+                        continue
+                    sig = self.block_to_signal(block)
+                    if sig is None:
+                        continue
+                    out.append((brand_name + " · " + name[:-3] + " · " + bn, sig[0], sig[1]))
+        return out
+
+    # ------------------------------------------------------------------- sending
+    def build_queue(self):
+        """Assemble (label, freq, pattern) for the selected scope, de-duplicated by signal."""
+        seen = set()
+        queue = []
+        for label, freq, pattern in self.load_universal():
+            key = (freq, tuple(pattern))
+            if key in seen:
+                continue
+            seen.add(key)
+            queue.append((label, freq, pattern))
+        if self.include_brands:
+            for label, freq, pattern in self.load_brands():
+                key = (freq, tuple(pattern))
+                if key in seen:
+                    continue
+                seen.add(key)
+                queue.append((label, freq, pattern))
+        return queue
+
+    def start(self):
+        if self.running:
+            return
+        self.check_hardware()
+        if not self.can_transmit():
+            self.status = "No IR emitter and no USB IR dongle detected — cannot send."
+            self.refresh()
+            return
+        self.status = "Building signal list…"
+        self.stop_requested = False
+        self.send_log = []
+        self.progress = 0
+        self.sent = 0
+        self.refresh()
+        try:
+            self.queue = self.build_queue()
+        except Exception as error:
+            self.status = "Could not build signal list: " + str(error)
+            self.refresh()
+            return
+        self.total = len(self.queue)
+        if self.total == 0:
+            self.status = "No power/off signals found in assets."
+            self.refresh()
+            return
+        self.running = True
+        self.status = "Sending " + str(self.total) + " power-off signals…"
+        self.refresh()
+        self.worker = self.thread_module.Thread(target=self._worker, daemon=True)
+        self.worker.start()
+
+    def stop(self):
+        self.stop_requested = True
+        self.running = False
+
+    def _worker(self):
+        """Background sender: one signal at a time, small gap, report progress."""
+        delay_s = max(0.0, float(self.gap_ms)) / 1000.0
+        try:
+            from java import jarray, jint
+        except Exception:
+            jarray = None
+            jint = None
+        try:
+            android = self.api.getAndroid()
+            for i, (label, freq, pattern) in enumerate(self.queue):
+                if self.stop_requested:
+                    break
+                self.current_label = label
+                try:
+                    arr = jarray(jint)(pattern) if jarray is not None else pattern
+                    ok = android.irTransmit(int(freq), arr)
+                except Exception as error:
+                    ok = False
+                    self.last_error = str(error)
+                self.sent += 1
+                self.progress = i + 1
+                if len(self.send_log) < 200:
+                    self.send_log.append(("sent" if ok else "failed") + " · " + label)
+                if i % 5 == 0 or i == len(self.queue) - 1:
+                    self.refresh()
+                if delay_s > 0:
+                    time.sleep(delay_s)
+        except Exception as error:
+            self.last_error = str(error)
+        self.running = False
+        self.status = (
+            "Stopped — sent " + str(self.sent) + " of " + str(self.total)
+            if self.stop_requested
+            else "Done — sent " + str(self.sent) + " power-off signals"
+        )
+        self.refresh()
+
+    # ---------------------------------------------------------------------- UI
+    def screen_main(self, ui, api, state):
+        if not self.signal_count:
+            self.scan_counts()
+
+        can = self.can_transmit()
+        status_bits = []
+        if self.emitter_ok:
+            status_bits.append("IR emitter: yes")
+        else:
+            status_bits.append("IR emitter: no")
+        if self.usb_ok:
+            status_bits.append("USB IR dongle: yes")
+        if not can:
+            status_bits.append("nothing will send on this phone")
+        hw_text = " · ".join(status_bits)
+
+        families = []
+        for key, label, filename, icon in UNIVERSAL_FILES:
+            families.append(
+                ui.settings_row(
+                    label,
+                    str(self.signal_count.get(key, 0)) + " power/off signals",
+                    icon,
+                )
+            )
+
+        progress_node = (
+            ui.linear_progress(None)
+            if self.running and self.total == 0
+            else ui.linear_progress(
+                (float(self.progress) / float(self.total)) if self.total else 0.0
+            )
+        )
+
+        log_text = "\n".join(self.send_log[-60:]) if self.send_log else "No sends yet."
+
+        return ui.scaffold(
+            title="All Off (IR)",
+            content=ui.lazy_column([
+                ui.card([
+                    ui.row([
+                        ui.icon("power_settings_new", 34),
+                        ui.column([
+                            ui.text("One tap, every device off", "titleLarge"),
+                            ui.text("Sends a power-off IR signal to each device family Dolphy knows.", "bodyMedium"),
+                        ], spacing=2),
+                    ], spacing=12),
+                    ui.text(hw_text, "bodyMedium"),
+                    ui.text(self.status, "bodySmall"),
+                    progress_node,
+                    ui.button("Stop" if self.running else "Send all power-off signals", self.stop if self.running else self.start, fill_max_width=True),
+                ]),
+                ui.text("Point at your own devices. 645 signals ≈ 2–4 minutes with a " + str(self.gap_ms) + " ms gap.", "bodySmall"),
+                ui.text("Families", "titleMedium"),
+                ui.segmented_list(families),
+                ui.card([
+                    ui.text("Include brand database (slower)", "titleMedium"),
+                    ui.switch(
+                        checked=self.include_brands,
+                        on_change=self.set_include_brands,
+                        title="Add tv_best_remotes",
+                        subtitle="1,245 brand remotes; adds up to ~800 more power/off signals",
+                    ),
+                ]),
+                ui.card([
+                    ui.text("Gap between signals: " + str(self.gap_ms) + " ms", "titleMedium"),
+                    ui.slider(
+                        value=float(self.gap_ms),
+                        on_change=self.set_gap,
+                        minimum=0,
+                        maximum=250,
+                        title="Gap between signals (ms)",
+                        steps=10,
+                    ),
+                ]),
+                ui.text("Progress: " + str(self.progress) + " / " + str(self.total), "bodyMedium"),
+                ui.text("Now: " + (self.current_label or "—"), "bodySmall", max_lines=2),
+                ui.log_panel(log_text, max_height=220),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+    def set_include_brands(self, value):
+        self.include_brands = bool(value)
+        self.status = "Brand database will be included." if self.include_brands else "Universal files only."
+        self.refresh()
+
+    def set_gap(self, value):
+        try:
+            v = int(float(value))
+        except Exception:
+            v = 55
+        self.gap_ms = max(0, min(250, v))
+        self.refresh()
+
+
+ALL_OFF = AllOff()

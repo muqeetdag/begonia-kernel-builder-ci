@@ -1,0 +1,175 @@
+"""Dolphy Device Atlas — one screen that answers "what can this phone actually do?"
+
+Adds a "Device Atlas" card. It reports battery, sensors, radios, permissions and hardware
+features through Dolphy's own device bridge, so you can tell what a plugin will be able to
+use on this handset before installing complicated tools.
+
+Read-only. No permissions declared.
+"""
+
+__id__ = "dolphy_device_atlas"
+__name__ = "Device Atlas"
+__version__ = "1.0.0"
+__author__ = "BizBuddy"
+__description__ = "Battery, sensors, radios, NFC/IR support and permissions at a glance"
+__icon__ = "rounded:devices"
+__permissions__ = []
+
+import json
+
+FEATURES = [
+    ("nfc", "NFC hardware"),
+    ("bluetooth_le", "Bluetooth LE"),
+    ("wifi", "Wi-Fi"),
+    ("wifi_5ghz", "5 GHz Wi-Fi"),
+    ("wifi_direct", "Wi-Fi Direct"),
+    ("usb_host", "USB host (external dongles)"),
+    ("camera_flash", "Camera flash"),
+    ("location", "Location"),
+    ("sensor.accelerometer", "Accelerometer"),
+    ("sensor.gyroscope", "Gyroscope"),
+]
+
+PERMISSIONS_TO_CHECK = [
+    ("android.permission.ACCESS_FINE_LOCATION", "Location (needed for Wi-Fi scans)"),
+    ("android.permission.BLUETOOTH_SCAN", "Bluetooth scan (Android 12+)"),
+    ("android.permission.BLUETOOTH_CONNECT", "Bluetooth connect (Android 12+)"),
+    ("android.permission.BLUETOOTH_ADVERTISE", "Bluetooth advertise (Android 12+)"),
+    ("android.permission.NFC", "NFC"),
+    ("android.permission.CAMERA", "Camera"),
+    ("android.permission.RECORD_AUDIO", "Microphone"),
+]
+
+
+class DeviceAtlas(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.info = {}
+        self.battery = {}
+        self.sensors = []
+        self.features = {}
+        self.permissions = {}
+        self.status = "Reading device capabilities…"
+
+    # ---------------------------------------------------------------- lifecycle
+    def on_plugin_load(self):
+        self.add_module(
+            title="Device Atlas",
+            description="Battery, sensors, radios, NFC/IR support and permissions",
+            icon="devices",
+            screen="main",
+            section="OTHER",
+            order=10,
+        )
+        self.reload()
+
+    # ------------------------------------------------------------------ reading
+    def _json(self, text, fallback):
+        try:
+            value = json.loads(str(text))
+        except Exception:
+            return fallback
+        return value if isinstance(value, (list, dict)) else fallback
+
+    def reload(self):
+        try:
+            device = self.api.getDevice()
+            android = self.api.getAndroid()
+        except Exception as error:
+            self.status = "Bridge unavailable: " + str(error)
+            self.refresh()
+            return
+
+        try:
+            self.info = self._json(device.deviceInfoJson(), {})
+        except Exception:
+            self.info = {}
+        try:
+            self.battery = self._json(android.batteryJson(), {})
+        except Exception:
+            self.battery = {}
+        try:
+            self.sensors = self._json(android.sensorsListJson(), [])
+        except Exception:
+            self.sensors = []
+        if not isinstance(self.sensors, list):
+            self.sensors = []
+
+        found = {}
+        for key, label in FEATURES:
+            try:
+                found[label] = bool(android.hasFeature(key))
+            except Exception:
+                found[label] = False
+        self.features = found
+
+        perms = {}
+        for name, label in PERMISSIONS_TO_CHECK:
+            try:
+                perms[label] = bool(android.hasPermission(name))
+            except Exception:
+                perms[label] = False
+        self.permissions = perms
+        self.status = "Read from this device."
+        self.refresh()
+
+    # ---------------------------------------------------------------------- UI
+    def screen_main(self, ui, api, state):
+        battery_rows = []
+        for key, value in list(self.battery.items())[:8]:
+            battery_rows.append(ui.settings_row(str(key), str(value), "battery_full"))
+        if not battery_rows:
+            battery_rows.append(ui.text("Battery data not available.", "bodyMedium"))
+
+        feature_rows = [
+            ui.settings_row(label, "yes" if ok else "no", "check_circle" if ok else "block")
+            for label, ok in self.features.items()
+        ]
+        permission_rows = [
+            ui.settings_row(label, "granted" if ok else "not granted", "verified" if ok else "warning")
+            for label, ok in self.permissions.items()
+        ]
+        sensor_rows = []
+        for sensor in self.sensors[:24]:
+            if isinstance(sensor, dict):
+                name = sensor.get("name") or sensor.get("type") or "sensor"
+                detail = sensor.get("vendor") or sensor.get("type") or ""
+                sensor_rows.append(ui.settings_row(str(name), str(detail), "sensors"))
+            else:
+                sensor_rows.append(ui.settings_row(str(sensor), "", "sensors"))
+        if not sensor_rows:
+            sensor_rows.append(ui.text("No sensor list returned.", "bodyMedium"))
+
+        return ui.scaffold(
+            title="Device Atlas",
+            content=ui.lazy_column([
+                ui.card([
+                    ui.row([
+                        ui.icon("devices", 34),
+                        ui.column([
+                            ui.text("What this phone can do", "titleLarge"),
+                            ui.text("Radio + sensor support found through Dolphy's bridge.", "bodyMedium"),
+                        ], spacing=2),
+                    ], spacing=12),
+                    ui.button("Reload", self.reload, fill_max_width=True),
+                    ui.text(self.status, "bodySmall"),
+                ]),
+                ui.text("Hardware features", "titleMedium"),
+                ui.segmented_list(feature_rows),
+                ui.text("Permissions", "titleMedium"),
+                ui.segmented_list(permission_rows),
+                ui.text("Battery", "titleMedium"),
+                ui.segmented_list(battery_rows),
+                ui.text("Sensors (" + str(len(self.sensors)) + ")", "titleMedium"),
+                ui.segmented_list(sensor_rows),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+    def screen_details(self, ui, api, state):
+        return ui.scaffold(
+            title="Device Atlas",
+            content=ui.text("Nothing selected.", "bodyLarge"),
+        )
+
+
+DEVICE_ATLAS = DeviceAtlas()

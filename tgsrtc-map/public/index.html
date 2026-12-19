@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#9f1239">
+  <meta name="description" content="Independent, unofficial live map for TGSRTC buses in Hyderabad and Telangana. Search stops and routes, check GPS fixes and timetable journeys.">
+  <title>TGSRTC Live Map — Independent & Unofficial</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/api/asset?type=vendor&amp;file=maplibre-gl.css" integrity="sha512-6AYkNPc8EvA9WwC0CvbRQHWpK1zV1+QeW+lVBfYqN2zTfG9IfWMRMyUDOw6GdF5US0poI/C/pz8tkiL+nfmYHg==" crossorigin="anonymous">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#side-panel">Skip to bus information</a>
+  <header class="topbar">
+    <div class="brand" aria-label="TGSRTC Live Map, independent and unofficial">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 40 40" fill="none"><rect x="7" y="4" width="26" height="31" rx="7" fill="currentColor"/><path d="M11 10h18v10H11z" fill="white"/><path d="M12 25h16" stroke="white" stroke-width="3" stroke-linecap="round"/><circle cx="12" cy="34" r="3" fill="currentColor"/><circle cx="28" cy="34" r="3" fill="currentColor"/></svg>
+      </span>
+      <div><h1>TGSRTC <span>LIVE</span></h1><p>Hyderabad &amp; Telangana</p></div>
+    </div>
+    <div class="header-right">
+      <div class="credit">By MUQEET AHMED</div>
+      <div class="header-buttons">
+        <span class="unofficial" title="Independent and unofficial"><span class="unofficial-full">INDEPENDENT · UNOFFICIAL</span><span class="unofficial-short">UNOFFICIAL</span></span>
+        <button class="icon-button" id="settings-button" aria-label="Open settings and support" title="Settings &amp; support">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.6-1H3v-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6V3h4v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9a1.7 1.7 0 0 0 1.6 1h.09v4H21a1.7 1.7 0 0 0-1.6 1Z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="map-shell" aria-label="Interactive bus map">
+      <div id="map" role="application" aria-label="Map of live TGSRTC buses. Use the search and bus list for keyboard-accessible alternatives."></div>
+      <div class="map-loading" id="map-loading" role="status"><span class="spinner"></span><strong>Loading map…</strong><small>Live data and bus list will still work if map tiles are unavailable.</small></div>
+
+      <form class="search-panel" id="search-form" role="search" autocomplete="off">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+        <label class="sr-only" for="search-input">Search by stop, route or bus registration</label>
+        <input id="search-input" type="search" placeholder="Stop, route or bus number" maxlength="80" aria-autocomplete="list" aria-controls="search-results" aria-expanded="false">
+        <button class="search-submit" type="submit">Search</button>
+        <button class="search-clear" id="search-clear" type="button" aria-label="Clear search" hidden>×</button>
+        <div class="search-results" id="search-results" role="listbox" hidden></div>
+      </form>
+
+      <div class="map-toolbar" aria-label="Map controls">
+        <button class="tool-pill live-pill active" id="live-filter" aria-pressed="true"><span class="live-dot"></span>Live <span class="count-badge" id="live-count">—</span></button>
+        <button class="tool-pill" id="filters-button" aria-expanded="false" aria-controls="filter-popover">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>Filters <span id="filter-count"></span>
+        </button>
+        <button class="tool-pill icon-only" id="locate-button" aria-label="Show buses near my location" title="Near my location">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+        </button>
+        <button class="tool-pill icon-only" id="telangana-button" aria-label="Show all Telangana" title="Show Telangana">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3Z"/><path d="M9 3v15M15 6v15"/></svg>
+        </button>
+      </div>
+
+      <div class="filter-popover" id="filter-popover" hidden>
+        <div class="popover-heading"><strong>Show buses</strong><button id="filters-close" aria-label="Close filters">×</button></div>
+        <div id="filter-options" class="filter-options"></div>
+        <p>Filters apply to buses in the current map view. Accessibility means the source reports a low-floor ramp.</p>
+      </div>
+
+      <div class="feed-status" id="feed-status" role="status" aria-live="polite"><span class="status-dot"></span><span id="feed-status-text">Connecting to live feed…</span><button id="feed-retry" hidden>Retry</button></div>
+      <div class="map-notice" id="map-notice" role="status" hidden></div>
+      <button class="map-attribution" id="attribution-button" aria-label="Open map and data attribution">© OpenStreetMap · OpenFreeMap/OpenMapTiles · Data: reclaim.city <span>Details</span></button>
+    </section>
+
+    <aside class="side-panel" id="side-panel" aria-label="Bus and journey information">
+      <div class="panel-tabs" role="tablist" aria-label="Information panel">
+        <button id="live-tab" role="tab" aria-selected="true" aria-controls="live-panel" data-tab="live">Live buses</button>
+        <button id="journey-tab" role="tab" aria-selected="false" aria-controls="journey-panel" data-tab="journey">Plan a journey</button>
+      </div>
+
+      <section id="live-panel" role="tabpanel" aria-labelledby="live-tab">
+        <div class="panel-heading">
+          <div><h2 id="panel-title">Buses in map view</h2><p id="panel-subtitle">Zoom or move the map to explore</p></div>
+          <button class="icon-button refresh-button" id="refresh-button" aria-label="Refresh live buses" title="Refresh now"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6v5h-5M4 18v-5h5"/><path d="M18.5 9A7 7 0 0 0 6 6.5L4 11M5.5 15A7 7 0 0 0 18 17.5l2-4.5"/></svg></button>
+        </div>
+        <div id="selected-card" class="selected-card" hidden></div>
+        <div class="list-caption" id="list-caption">LIVE GPS FIXES</div>
+        <div id="bus-list" class="bus-list" aria-live="polite">
+          <div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div>
+        </div>
+      </section>
+
+      <section id="journey-panel" role="tabpanel" aria-labelledby="journey-tab" hidden>
+        <div class="journey-intro"><span class="eyebrow">TIMETABLE PLANNER</span><h2>Where are you going?</h2><p>Compare bus journeys across Hyderabad and Telangana.</p></div>
+        <form id="journey-form" class="journey-form">
+          <div class="journey-inputs">
+            <label><span>From</span><input id="journey-from" name="from" placeholder="e.g. Koti" maxlength="80" required></label>
+            <button type="button" id="journey-swap" aria-label="Swap origin and destination" title="Swap">⇅</button>
+            <label><span>To</span><input id="journey-to" name="to" placeholder="e.g. Hitech City" maxlength="80" required></label>
+          </div>
+          <button class="primary-button" type="submit">Find journeys</button>
+        </form>
+        <div class="timetable-note"><strong>Timetable times, not live predictions.</strong> Weekday services are used; Sundays and holidays may differ. Check a stop’s live arrivals before travelling.</div>
+        <div id="journey-results" class="journey-results" aria-live="polite"></div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="site-footer">
+    <span>Independent · unofficial interface. Not affiliated with TGSRTC or reclaim.city.</span>
+    <nav aria-label="Information links"><button data-info="about">About</button><button data-info="attribution">Data &amp; attribution</button><button data-info="support">Support</button></nav>
+  </footer>
+
+  <dialog id="settings-dialog" class="app-dialog" aria-labelledby="settings-title">
+    <form method="dialog" class="dialog-shell">
+      <div class="dialog-header"><div><span class="eyebrow">PREFERENCES</span><h2 id="settings-title">Settings &amp; support</h2></div><button class="dialog-close" value="cancel" aria-label="Close settings">×</button></div>
+      <div class="settings-group"><h3>Map theme</h3><div class="segmented-control" id="theme-options">
+        <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+        <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        <label><input type="radio" name="theme" value="system"><span>System</span></label>
+      </div></div>
+      <div class="settings-group"><label class="setting-row" for="refresh-setting"><span><strong>Live refresh</strong><small>Polling pauses while this tab is hidden.</small></span><select id="refresh-setting"><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="60">Every 60 seconds</option><option value="0">Off — manual only</option></select></label></div>
+      <div class="settings-group"><label class="setting-row" for="stops-setting"><span><strong>Show nearby stops</strong><small>Stop labels appear when zoomed in.</small></span><input class="toggle" id="stops-setting" type="checkbox"></label></div>
+      <div class="settings-group support-card"><span class="eyebrow">SUPPORT / FEEDBACK</span><h3>Telegram</h3><a href="https://t.me/drkmuqeet" target="_blank" rel="noopener noreferrer">@drkmuqeet <span aria-hidden="true">↗</span></a><p>Contact <strong>MUQEET AHMED</strong> about this independent interface. For service complaints, use official TGSRTC channels.</p></div>
+      <div class="dialog-actions"><button type="button" class="secondary-button" data-info="attribution">Data &amp; attribution</button><button class="primary-button" value="done">Done</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="info-dialog" class="app-dialog info-dialog" aria-labelledby="info-title">
+    <div class="dialog-shell"><div class="dialog-header"><div><span class="eyebrow">TGSRTC LIVE MAP</span><h2 id="info-title">Information</h2></div><button class="dialog-close" id="info-close" aria-label="Close information">×</button></div><div id="info-content" class="info-content"></div></div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/api/asset?type=vendor&amp;file=maplibre-gl.js" integrity="sha512-x8Bt/82VRs91xVTqHDpQ1t8c4qit3QCRbo9BVqnUsyw5yKqzvL4BAgcz7R34BDCiCwx9ypXPTnxPaNnazQz1ag==" crossorigin="anonymous"></script>
+  <script src="core.js"></script>
+  <script src="fallback-style.js"></script>
+  <script src="map-view.js"></script>
+  <script src="api-client.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

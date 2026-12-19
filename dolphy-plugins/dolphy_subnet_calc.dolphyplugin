@@ -1,0 +1,120 @@
+"""Dolphy Subnet Calc — a network math helper for LAN work, offline and dependency-free.
+
+Type an address in CIDR form (192.168.1.0/24) and it prints the network, broadcast,
+usable host range, how many hosts fit, whether the address is private and the matching
+wildcard mask. Pure Python; no network, no permissions, no shell.
+"""
+
+__id__ = "dolphy_subnet_calc"
+__name__ = "Subnet Calc"
+__version__ = "1.0.0"
+__author__ = "BizBuddy"
+__description__ = "CIDR calculator: network, broadcast, host range, mask and host count"
+__icon__ = "rounded:calculate"
+__permissions__ = []
+
+import ipaddress
+
+
+class SubnetCalc(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.input = "192.168.1.0/24"
+        self.result = None
+        self.error = ""
+        self.status = "Type a CIDR block, then Compute."
+
+    def on_plugin_load(self):
+        self.add_module(
+            title="Subnet Calc",
+            description="CIDR calculator: network, broadcast, host range, masks",
+            icon="calculate",
+            screen="main",
+            section="OTHER",
+            order=20,
+        )
+        self.compute()
+
+    # ---------------------------------------------------------------- actions
+    def set_input(self, value):
+        self.input = str(value).strip()
+        self.refresh()
+
+    def compute(self):
+        text = self.input.strip()
+        self.error = ""
+        self.result = None
+        if not text:
+            self.error = "Enter something like 10.0.0.0/24"
+            self.status = self.error
+            self.refresh()
+            return
+        try:
+            if "/" not in text:
+                # a bare address is treated as a single host /32
+                network = ipaddress.ip_network(text + "/32", strict=False)
+            else:
+                network = ipaddress.ip_network(text, strict=False)
+            self.result = network
+            self.status = "Computed."
+        except Exception as error:
+            self.error = str(error)
+            self.status = "Could not parse that address."
+        self.refresh()
+
+    # ---------------------------------------------------------------------- UI
+    def rows(self, ui):
+        net = self.result
+        if net is None:
+            return [ui.text(self.error or "Nothing computed yet.", "bodyMedium")]
+
+        hosts = net.num_addresses
+        usable = max(0, hosts - 2) if net.version == 4 and net.prefixlen < 31 else hosts
+        first_host = last_host = "n/a"
+        if net.version == 4 and net.prefixlen < 31:
+            first_host = str(net.network_address + 1)
+            last_host = str(net.broadcast_address - 1)
+
+        out = [
+            ui.settings_row("Network", str(net.network_address), "router"),
+            ui.settings_row("Prefix", "/" + str(net.prefixlen), "tag"),
+            ui.settings_row("Netmask", str(net.netmask), "grid_on"),
+            ui.settings_row("Wildcard", str(net.hostmask), "linear_scale"),
+            ui.settings_row("Broadcast", str(net.broadcast_address) if net.version == 4 else "n/a", "campaign"),
+            ui.settings_row("First host", first_host, "play_arrow"),
+            ui.settings_row("Last host", last_host, "last_page"),
+            ui.settings_row("Total addresses", str(hosts), "pin"),
+            ui.settings_row("Usable hosts", str(usable), "groups"),
+            ui.settings_row("Private", "yes" if net.is_private else "no", "lock" if net.is_private else "public"),
+            ui.settings_row("Version", "IPv" + str(net.version), "language"),
+        ]
+        return out
+
+    def screen_main(self, ui, api, state):
+        return ui.scaffold(
+            title="Subnet Calc",
+            content=ui.lazy_column([
+                ui.card([
+                    ui.row([
+                        ui.icon("calculate", 34),
+                        ui.column([
+                            ui.text("CIDR helper", "titleLarge"),
+                            ui.text("Works offline. 10.0.0.0/8, 192.168.1.0/24, 2001:db8::/32…", "bodyMedium"),
+                        ], spacing=2),
+                    ], spacing=12),
+                    ui.text_field(value=self.input, on_change=self.set_input, label="CIDR or address", single_line=True),
+                    ui.button("Compute", self.compute, fill_max_width=True),
+                    ui.text(self.status, "bodySmall"),
+                ]),
+                ui.segmented_list(self.rows(ui)),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+    def screen_details(self, ui, api, state):
+        return ui.scaffold(
+            title="Subnet Calc",
+            content=ui.text("Nothing selected.", "bodyLarge"),
+        )
+
+
+SUBNET_CALC = SubnetCalc()

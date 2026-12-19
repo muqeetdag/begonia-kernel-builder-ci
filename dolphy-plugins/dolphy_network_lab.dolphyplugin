@@ -1,0 +1,239 @@
+"""Dolphy Network Lab — ping, TCP reachability and a quick port sweep for your own LAN.
+
+Adds a "Network Lab" card under OTHER. You type the gateway or any host you own and it
+runs the checks Dolphy already exposes (pingHost / tcpReachable / portScan), showing
+latency and which common service ports answer. Read-only diagnostics, no exploitation,
+no external servers contacted by this plugin itself.
+
+Permissions: none declared beyond network access Dolphy already has.
+"""
+
+__id__ = "dolphy_network_lab"
+__name__ = "Network Lab"
+__version__ = "1.0.0"
+__author__ = "BizBuddy"
+__description__ = "Ping, TCP reachability and common-port sweep for hosts you own"
+__icon__ = "rounded:lan"
+__permissions__ = []
+
+import json
+import time
+
+COMMON_PORTS = [
+    ("HTTP", 80), ("HTTPS", 443), ("SSH", 22), ("Telnet", 23), ("DNS", 53),
+    ("SMB", 445), ("RDP", 3389), ("DNS-ALT", 5353), ("IPP", 631),
+    ("RTSP", 554), ("Cast", 8009), ("ADB", 5555),
+]
+
+
+class NetworkLab(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.host = ""
+        self.ping_ms = None
+        self.ping_text = ""
+        self.port_results = {}
+        self.sweeping = False
+        self.status = "Enter a host you own, for example 192.168.1.1"
+
+    # --------------------------------------------------------------- lifecycle
+    def on_plugin_load(self):
+        self.add_module(
+            title="Network Lab",
+            description="Ping, TCP reachability and common-port sweep",
+            icon="lan",
+            screen="main",
+            section="OTHER",
+            order=0,
+        )
+        self.guess_gateway()
+
+    def guess_gateway(self):
+        """Pre-fill the router address from the Wi-Fi DHCP reply when Dolphy exposes it."""
+        try:
+            device = self.api.getDevice()
+            info = json.loads(str(device.wifiConnectionInfoJson()))
+            gateway = str(info.get("gateway") or info.get("gatewayIp") or "").strip()
+            if not self.host and gateway:
+                self.host = gateway
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------- input
+    def set_host(self, value):
+        self.host = str(value).strip()
+        self.status = ("Ready: " + self.host) if self.host else "Enter a host you own"
+        self.refresh()
+
+    def _valid_host(self):
+        host = self.host.strip()
+        if not host:
+            self.status = "Type a host first."
+            return False
+        if " " in host or "/" in host:
+            self.status = "Host must be a plain address, not a URL."
+            return False
+        return True
+
+    # ------------------------------------------------------------------ checks
+    def run_ping(self):
+        if not self._valid_host():
+            self.refresh()
+            return
+        self.status = "Pinging " + self.host + "…"
+        self.ping_text = ""
+        self.refresh()
+        try:
+            self.api.getDevice().pingHost(self.host, 3000, self.on_ping)
+        except Exception as error:
+            self.status = "Ping unavailable: " + str(error)
+            self.refresh()
+
+    def on_ping(self, payload):
+        text = str(payload)
+        self.ping_text = text[:400]
+        # Try to pull an average time out of whatever the host returned.
+        self.ping_ms = None
+        for line in text.splitlines():
+            low = line.lower()
+            if "time" in low and "ms" in low:
+                digits = ""
+                for ch in line.split("time")[-1]:
+                    if ch.isdigit() or ch == ".":
+                        digits += ch
+                    elif digits:
+                        break
+                if digits:
+                    try:
+                        self.ping_ms = float(digits)
+                        break
+                    except Exception:
+                        pass
+        self.status = "Ping finished."
+        self.refresh()
+
+    def run_ports(self):
+        if not self._valid_host():
+            self.refresh()
+            return
+        ports = [p for _, p in COMMON_PORTS]
+        self.port_results = {}
+        self.sweeping = True
+        self.status = "Sweeping " + str(len(ports)) + " common ports…"
+        self.refresh()
+        try:
+            self.api.getDevice().portScan(self.host, ports, 800, self.on_ports)
+        except Exception as error:
+            self.sweeping = False
+            self.status = "Port scan unavailable: " + str(error)
+            self.refresh()
+
+    def on_ports(self, payload):
+        self.sweeping = False
+        try:
+            result = json.loads(str(payload))
+        except Exception:
+            self.status = "Port scan returned an unexpected answer."
+            self.refresh()
+            return
+        open_ports = {}
+        if isinstance(result, dict):
+            raw = result.get("open") or result.get("openPorts") or result.get("ports") or result
+            if isinstance(raw, list):
+                for entry in raw:
+                    if isinstance(entry, dict):
+                        port = entry.get("port")
+                        if port is not None:
+                            open_ports[int(port)] = bool(entry.get("open", True))
+                    elif isinstance(entry, int):
+                        open_ports[entry] = True
+            elif isinstance(raw, dict):
+                for key, value in raw.items():
+                    try:
+                        open_ports[int(key)] = bool(value)
+                    except Exception:
+                        pass
+        elif isinstance(result, list):
+            for entry in result:
+                if isinstance(entry, dict) and entry.get("port") is not None:
+                    open_ports[int(entry["port"])] = bool(entry.get("open", True))
+                elif isinstance(entry, int):
+                    open_ports[entry] = True
+        self.port_results = open_ports
+        self.status = "Sweep finished · " + str(len([p for p, ok in open_ports.items() if ok])) + " open"
+        self.refresh()
+
+    def test_tcp(self, port):
+        if not self._valid_host():
+            self.refresh()
+            return
+        self.status = "Testing " + self.host + ":" + str(port) + "…"
+        self.refresh()
+        try:
+            self.api.getDevice().tcpReachable(self.host, int(port), 1200, self._tcp_cb(port))
+        except Exception as error:
+            self.status = "TCP test unavailable: " + str(error)
+            self.refresh()
+
+    def _tcp_cb(self, port):
+        def callback(reachable):
+            self.port_results[int(port)] = bool(reachable)
+            self.status = self.host + ":" + str(port) + (" reachable" if reachable else " refused / no answer")
+            self.refresh()
+        return callback
+
+    # ---------------------------------------------------------------------- UI
+    def label_for(self, port):
+        for name, value in COMMON_PORTS:
+            if value == port:
+                return name
+        return "port " + str(port)
+
+    def screen_main(self, ui, api, state):
+        rows = []
+        for name, port in COMMON_PORTS:
+            state_text = "not tested"
+            if port in self.port_results:
+                state_text = "open" if self.port_results[port] else "closed"
+            rows.append(
+                ui.settings_row(
+                    name + " · " + str(port),
+                    state_text,
+                    "lan" if state_text == "open" else "block",
+                    on_click=self._port_cb(port),
+                )
+            )
+
+        return ui.scaffold(
+            title="Network Lab",
+            content=ui.lazy_column([
+                ui.card([
+                    ui.row([
+                        ui.icon("lan", 34),
+                        ui.column([
+                            ui.text("Diagnose a host you own", "titleLarge"),
+                            ui.text("No traffic leaves your LAN unless you type an outside address.", "bodyMedium"),
+                        ], spacing=2),
+                    ], spacing=12),
+                    ui.text_field(value=self.host, on_change=self.set_host, label="Host or gateway", single_line=True),
+                    ui.row([
+                        ui.button("Ping", self.run_ping),
+                        ui.button("Port sweep", self.run_ports),
+                    ], spacing=8),
+                    ui.text(self.status, "bodySmall"),
+                ]),
+                ui.card([
+                    ui.text("Ping result", "titleMedium"),
+                    ui.text((str(self.ping_ms) + " ms average") if self.ping_ms is not None else "No ping yet", "bodyMedium"),
+                    ui.text(self.ping_text[:240] if self.ping_text else "—", "bodySmall", max_lines=6),
+                ]),
+                ui.text("Common service ports", "titleMedium"),
+                ui.segmented_list(rows),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+    def _port_cb(self, port):
+        return lambda: self.test_tcp(port)
+
+
+NETWORK_LAB = NetworkLab()

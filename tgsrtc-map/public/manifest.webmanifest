@@ -1,0 +1,16 @@
+{
+  "name": "TGSRTC Live Bus Map — Independent by MUQEET AHMED",
+  "short_name": "TGSRTC Map",
+  "description": "Independent, unofficial TGSRTC bus map, stop arrivals and weekday journey planner using public reclaim.city open data.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f7f3f5",
+  "theme_color": "#9f1239",
+  "orientation": "any",
+  "categories": ["travel", "navigation", "utilities"],
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

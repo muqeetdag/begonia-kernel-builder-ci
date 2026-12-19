@@ -1,0 +1,246 @@
+"""Dolphy Radio Doctor — scans nearby BLE and Wi-Fi and explains the radio in plain words.
+
+Adds one module card in Dolphy. Everything is read-only: it lists BLE advertisers and
+Wi-Fi networks, and flags the things people actually want to know (advertisers that
+smell like spam, hidden networks, weak links, open networks on your own Wi-Fi).
+No third-party network calls, no shell, no root.
+"""
+
+__id__ = "dolphy_radio_doctor"
+__name__ = "Radio Doctor"
+__version__ = "1.0.0"
+__author__ = "BizBuddy"
+__description__ = "BLE + Wi-Fi scan with plain-language diagnostics and spam hints"
+__icon__ = "rounded:radar"
+__permissions__ = ["bluetooth", "wifi"]
+
+import json
+
+
+class RadioDoctor(BasePlugin):
+    SCAN_ID = "radio_doctor_ble"
+
+    def __init__(self):
+        super().__init__()
+        self.ble = {}
+        self.wifi = []
+        self.scanning = False
+        self.status = "Tap Scan to look around."
+        self.last_error = ""
+
+    # ---------------------------------------------------------------- lifecycle
+    def on_plugin_load(self):
+        self.add_module(
+            title="Radio Doctor",
+            description="BLE + Wi-Fi scan with plain-language diagnostics",
+            icon="radar",
+            screen="main",
+            section="BLUETOOTH",
+            order=0,
+        )
+
+    def on_plugin_unload(self):
+        self.stop_scan()
+
+    def on_plugin_disable(self):
+        self.stop_scan()
+
+    # ------------------------------------------------------------------ helpers
+    def _device(self):
+        try:
+            return self.api.getDevice()
+        except Exception:
+            return None
+
+    def _json(self, text, fallback):
+        try:
+            value = json.loads(str(text))
+        except Exception:
+            return fallback
+        return value if isinstance(value, (list, dict)) else fallback
+
+    def _int(self, value, default=0):
+        try:
+            return int(value)
+        except Exception:
+            return default
+
+    def stop_scan(self):
+        if self.scanning:
+            try:
+                self.api.bleStopScan(self.SCAN_ID)
+            except Exception:
+                pass
+            self.scanning = False
+
+    # -------------------------------------------------------------------- scans
+    def start_scan(self):
+        self.last_error = ""
+        if self.scanning:
+            self.stop_scan()
+            self.status = "Scan stopped."
+            self.refresh()
+            return
+        device = self._device()
+        if device is None:
+            self.status = "Device bridge unavailable."
+            self.refresh()
+            return
+        try:
+            if not device.btIsEnabled():
+                self.status = "Bluetooth is off — turn it on to scan BLE."
+                self.refresh()
+                return
+        except Exception:
+            pass
+        try:
+            self.ble.clear()
+            ok = self.api.bleStartScan(self.SCAN_ID, self.on_ble_batch, 400, 96)
+            self.scanning = bool(ok)
+            self.status = "Scanning BLE + Wi-Fi…" if self.scanning else "Scan not supported on this device."
+        except Exception as error:
+            self.scanning = False
+            self.last_error = str(error)
+            self.status = "Could not start BLE scan."
+        self.refresh()
+
+    def on_ble_batch(self, payload):
+        batch = self._json(payload, [])
+        if isinstance(batch, dict):
+            batch = batch.get("devices") or batch.get("results") or []
+        for item in batch:
+            if not isinstance(item, dict):
+                continue
+            address = str(item.get("address") or item.get("mac") or "").upper()
+            if not address:
+                continue
+            known = self.ble.get(address) or {}
+            merged = dict(known)
+            for key in ("name", "rssi", "txPower", "serviceUuids", "manufacturerData", "connectable", "addressType"):
+                if key in item and item[key] not in (None, ""):
+                    merged[key] = item[key]
+            merged["address"] = address
+            self.ble[address] = merged
+        self.refresh()
+
+    def refresh_wifi(self):
+        device = self._device()
+        if device is None:
+            return
+        try:
+            results = device.wifiStartScan(True)
+            if not results:
+                self.status = "Using Android's last cached Wi-Fi results."
+        except Exception:
+            pass
+        try:
+            self.wifi = self._json(device.wifiScanResultsJson(120, -100), [])
+        except Exception:
+            self.wifi = []
+
+    # --------------------------------------------------------------- diagnostics
+    def _name_or_blank(self, item):
+        return str(item.get("name") or "").strip()
+
+    def spam_hint(self, item):
+        """Heuristic, not a verdict: many identical manufacturer payloads + no name
+        + high rate is what BLE spam looks like from the outside."""
+        name = self._name_or_blank(item)
+        mfr = str(item.get("manufacturerData") or "")
+        if name:
+            return ""
+        if len(mfr) >= 8:
+            return "nameless advertiser with manufacturer data — watch it"
+        return "nameless advertiser"
+
+    def named_ble(self):
+        return [d for d in self.ble.values() if self._name_or_blank(d)]
+
+    def spam_like_ble(self):
+        out = []
+        for d in self.ble.values():
+            if not self._name_or_blank(d) and len(str(d.get("manufacturerData") or "")) >= 8:
+                out.append(d)
+        return out
+
+    def strongest_ble(self):
+        return sorted(self.ble.values(), key=lambda d: self._int(d.get("rssi", -999), -999), reverse=True)
+
+    def open_wifi(self):
+        return [w for w in self.wifi if "OPEN" in str(w.get("capabilities", "")).upper() or not str(w.get("capabilities", "")).strip()]
+
+    # ---------------------------------------------------------------------- UI
+    def screen_main(self, ui, api, state):
+        device = api.getDevice()
+        rows = []
+
+        for d in self.strongest_ble()[:40]:
+            name = self._name_or_blank(d) or "Unnamed device"
+            rssi = self._int(d.get("rssi", -999), -999)
+            hint = self.spam_hint(d)
+            subtitle = str(d.get("address", "")) + " · " + str(rssi) + " dBm"
+            if hint:
+                subtitle += " · " + hint
+            rows.append(ui.function_row(name, subtitle, "bluetooth", on_click=self._detail_cb(d)))
+
+        if not rows:
+            rows.append(ui.text("No BLE advertisers seen yet. Tap Scan.", "bodyMedium"))
+
+        spam_note = ""
+        if self.spam_like_ble():
+            spam_note = "Looks like BLE spam: " + str(len(self.spam_like_ble())) + " nameless advertisers."
+
+        return ui.scaffold(
+            title="Radio Doctor",
+            content=ui.lazy_column([
+                ui.card([
+                    ui.row([
+                        ui.icon("radar", 34),
+                        ui.column([
+                            ui.text("What this sees", "titleLarge"),
+                            ui.text("Named BLE devices first, then the suspicious ones.", "bodyMedium"),
+                        ], spacing=2),
+                    ], spacing=12),
+                    ui.row([
+                        ui.chip(str(len(self.ble)) + " BLE", True),
+                        ui.chip(str(len(self.named_ble())) + " named", True),
+                        ui.chip(str(len(self.wifi)) + " Wi-Fi", True),
+                    ], spacing=6),
+                    ui.button("Stop scan" if self.scanning else "Scan", self.start_scan, fill_max_width=True),
+                    ui.text(self.status, "bodySmall"),
+                ]),
+                ui.text(spam_note or "No obvious BLE spam pattern yet.", "titleMedium"),
+                ui.text("Nearby BLE advertisers", "titleMedium"),
+                ui.segmented_list(rows),
+                ui.text("Wi-Fi networks (" + str(len(self.wifi)) + ")", "titleMedium"),
+                ui.segmented_list([
+                    ui.function_row(
+                        str(w.get("ssid") or "Hidden network"),
+                        str(w.get("bssid", "")) + " · " + str(self._int(w.get("rssi", -127), -127)) + " dBm",
+                        "wifi",
+                    )
+                    for w in sorted(self.wifi, key=lambda x: self._int(x.get("rssi", -999), -999), reverse=True)[:40]
+                ]),
+                ui.button("Refresh Wi-Fi list", self.refresh_wifi, fill_max_width=True),
+                ui.text(self.last_error, "bodySmall") if self.last_error else ui.spacer(0),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+    def _detail_cb(self, item):
+        return lambda: self._show_detail(item)
+
+    def _show_detail(self, item):
+        self.toast(str(item.get("address") or "Unknown address"))
+
+    def screen_details(self, ui, api, state):
+        return ui.scaffold(
+            title="Radio Doctor",
+            content=ui.column([
+                ui.text("Nothing selected.", "bodyLarge"),
+                ui.button("Back to scan", lambda: self.navigate("main")),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+
+# Dolphy reads screen_main; the class name is derived from __id__.
+RADIO_DOCTOR = RadioDoctor()

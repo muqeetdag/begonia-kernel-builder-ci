@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Independent TGSRTC bus map</title>
+  <desc id="desc">A white bus and location pin on a maroon rounded square. Interface by MUQEET AHMED.</desc>
+  <rect width="512" height="512" rx="108" fill="#9f1239"/>
+  <path d="M256 70c-82 0-148 63-148 141 0 105 148 231 148 231s148-126 148-231C404 133 338 70 256 70Z" fill="#be123c" stroke="#fff" stroke-width="14"/>
+  <circle cx="256" cy="211" r="108" fill="#fff"/>
+  <rect x="191" y="135" width="130" height="151" rx="30" fill="#9f1239"/>
+  <rect x="207" y="153" width="98" height="52" rx="10" fill="#f8d7df"/>
+  <path d="M209 225h94M209 244h94" stroke="#fff" stroke-width="10" stroke-linecap="round"/>
+  <path d="M178 181v42m156-42v42M208 283v22m96-22v22" stroke="#3f171f" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="218" cy="263" r="10" fill="#fff7c2"/><circle cx="294" cy="263" r="10" fill="#fff7c2"/>
+</svg>

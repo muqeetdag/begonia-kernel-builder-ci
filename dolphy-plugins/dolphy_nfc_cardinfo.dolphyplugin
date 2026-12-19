@@ -1,0 +1,225 @@
+"""Dolphy NFC Card Info — read a tag, explain what protocol it uses and what it already holds.
+
+Adds an "NFC Card Info" card in OTHER. It only reads: capabilities, the last tag seen and
+NDEF text/URI records. Writing and sector access are deliberately left to Dolphy's own
+tools, so nothing here can modify a card.
+
+Permissions: none declared (NFC reading uses Dolphy's existing capability).
+"""
+
+__id__ = "dolphy_nfc_cardinfo"
+__name__ = "NFC Card Info"
+__version__ = "1.0.0"
+__author__ = "BizBuddy"
+__description__ = "Read-only tag inspector: protocols, capabilities and NDEF contents"
+__icon__ = "rounded:nfc"
+__permissions__ = []
+
+import json
+
+
+TECH_NAMES = {
+    "NDEF": "NDEF (data exchange)",
+    "NfcA": "NFC-A / ISO 14443-3A (MIFARE, NTAG)",
+    "NfcB": "NFC-B / ISO 14443-3B",
+    "NfcF": "NFC-F / FeliCa",
+    "NfcV": "NFC-V / ISO 15693 (vicinity)",
+    "IsoDep": "ISO-DEP / ISO 14443-4 smart card",
+    "MifareClassic": "MIFARE Classic",
+    "MifareUltralight": "MIFARE Ultralight / NTAG",
+    "NdefFormatable": "Blank tag the phone could format",
+}
+
+PROTOCOL_HINTS = [
+    ("NfcA", "Likely a 13.56 MHz proximity card. MIFARE Classic is the common access-card choice."),
+    ("NfcV", "Vicinity card — used for stock/asset tags and some badges."),
+    ("NfcF", "FeliCa — transit cards and some Asian payment schemes."),
+    ("NfcB", "ISO 14443-B — often found in older IDs and some payment cards."),
+    ("IsoDep", "Smart-card protocol — payment, ePassport and banking style cards."),
+]
+
+
+class NfcCardInfo(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self.capabilities = {}
+        self.last_tag = {}
+        self.ndef_text = ""
+        self.status = "Bring a tag near the phone to inspect it."
+
+    # ---------------------------------------------------------------- lifecycle
+    def on_plugin_load(self):
+        self.add_module(
+            title="NFC Card Info",
+            description="Read-only tag inspector: protocols and NDEF contents",
+            icon="nfc",
+            screen="main",
+            section="OTHER",
+            order=5,
+        )
+        self.read_capabilities()
+        self.read_last_tag()
+
+    # ------------------------------------------------------------------ helpers
+    def _json(self, text, fallback):
+        try:
+            value = json.loads(str(text))
+        except Exception:
+            return fallback
+        return value if isinstance(value, (list, dict)) else fallback
+
+    def _device(self):
+        try:
+            return self.api.getDevice()
+        except Exception:
+            return None
+
+    def read_capabilities(self):
+        device = self._device()
+        if device is None:
+            return
+        try:
+            self.capabilities = self._json(device.nfcCapabilitiesJson(), {})
+        except Exception:
+            self.capabilities = {}
+
+    def read_last_tag(self):
+        device = self._device()
+        if device is None:
+            return
+        try:
+            self.last_tag = self._json(device.nfcLastTagJson(), {})
+        except Exception:
+            self.last_tag = {}
+
+    # ------------------------------------------------------------------ actions
+    def refresh_tag(self):
+        self.status = "Looking for the last tag…"
+        self.refresh()
+        self.read_capabilities()
+        self.read_last_tag()
+        if self.last_tag:
+            self.status = "Last tag loaded."
+        else:
+            self.status = "No tag seen yet — tap a card on the phone's NFC antenna."
+        self.refresh()
+
+    def read_ndef(self):
+        device = self._device()
+        if device is None:
+            self.status = "Device bridge unavailable."
+            self.refresh()
+            return
+        self.status = "Bring a tag near the phone…"
+        self.ndef_text = ""
+        self.refresh()
+        try:
+            device.nfcReadNdef(self.on_ndef)
+        except Exception as error:
+            self.status = "NDEF read failed: " + str(error)
+            self.refresh()
+
+    def on_ndef(self, payload):
+        try:
+            data = json.loads(str(payload))
+        except Exception:
+            self.ndef_text = str(payload)[:400]
+            self.status = "NDEF result received."
+            self.refresh()
+            return
+        if isinstance(data, dict):
+            records = data.get("records") or data.get("ndef") or data
+            if isinstance(records, list):
+                lines = []
+                for rec in records:
+                    if isinstance(rec, dict):
+                        kind = rec.get("type") or rec.get("tnf") or "record"
+                        value = rec.get("text") or rec.get("uri") or rec.get("payload") or ""
+                        lines.append(str(kind) + ": " + str(value))
+                    else:
+                        lines.append(str(rec))
+                self.ndef_text = "\n".join(lines)[:800]
+            else:
+                self.ndef_text = str(records)[:800]
+            self.status = "NDEF read."
+        else:
+            self.ndef_text = str(data)[:800]
+            self.status = "NDEF read."
+        self.refresh()
+
+    # --------------------------------------------------------------------- UI
+    def tech_list(self):
+        raw = self.last_tag.get("tech") or self.last_tag.get("technologies") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        return [str(t) for t in raw if t]
+
+    def simple_label(self, key):
+        return TECH_NAMES.get(key, key)
+
+    def protocol_hint(self):
+        for key, hint in PROTOCOL_HINTS:
+            if key in self.tech_list():
+                return hint
+        if self.tech_list():
+            return "The tag answers as: " + ", ".join(self.tech_list())
+        return "No protocol info — scan or re-tap the tag."
+
+    def screen_main(self, ui, api, state):
+        tech_rows = []
+        for name in self.tech_list():
+            tech_rows.append(ui.settings_row(self.simple_label(name), "detected", "nfc"))
+        if not tech_rows:
+            tech_rows.append(ui.text("No technologies reported yet.", "bodyMedium"))
+
+        cap_rows = []
+        if isinstance(self.capabilities, dict):
+            for key, value in list(self.capabilities.items())[:12]:
+                cap_rows.append(ui.settings_row(str(key), str(value), "info"))
+        if not cap_rows:
+            cap_rows.append(ui.text("Capabilities not available on this build.", "bodyMedium"))
+
+        uid = self.last_tag.get("id") or self.last_tag.get("uid") or self.last_tag.get("identifier") or ""
+        return ui.scaffold(
+            title="NFC Card Info",
+            content=ui.lazy_column([
+                ui.card([
+                    ui.row([
+                        ui.icon("nfc", 34),
+                        ui.column([
+                            ui.text("Read-only tag inspector", "titleLarge"),
+                            ui.text("It never writes to a card.", "bodyMedium"),
+                        ], spacing=2),
+                    ], spacing=12),
+                    ui.row([
+                        ui.chip("NFC " + ("ready" if self.capabilities.get("available", True) else "unavailable"), True),
+                        ui.chip("Enabled" if self.capabilities.get("enabled", True) else "Disabled", False),
+                    ], spacing=6),
+                    ui.text(self.status, "bodySmall"),
+                ]),
+                ui.card([
+                    ui.text("Last tag", "titleMedium"),
+                    ui.text(str(uid) if uid else "No UID yet", "bodyMedium"),
+                    ui.text(self.protocol_hint(), "bodySmall", max_lines=6),
+                ]),
+                ui.button("Re-read last tag", self.refresh_tag, fill_max_width=True),
+                ui.button("Read NDEF contents", self.read_ndef, fill_max_width=True),
+                ui.text("Technologies", "titleMedium"),
+                ui.segmented_list(tech_rows),
+                ui.text("Phone capabilities", "titleMedium"),
+                ui.segmented_list(cap_rows),
+                ui.card([
+                    ui.text("NDEF contents", "titleMedium"),
+                    ui.text(self.ndef_text if self.ndef_text else "Nothing read yet.", "bodySmall", max_lines=12),
+                ]),
+            ], padding=16, spacing=12, fill_max_size=True),
+        )
+
+    def screen_details(self, ui, api, state):
+        return ui.scaffold(
+            title="NFC Card Info",
+            content=ui.text("Nothing selected.", "bodyLarge"),
+        )
+
+
+NFC_CARD_INFO = NfcCardInfo()
