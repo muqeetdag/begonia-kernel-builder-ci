@@ -1,0 +1,24 @@
+TGSRTC open-data source and attribution
+=======================================
+Required credit: reclaim.city — github.com/reclaimchennai/tgsrtc
+Source repository: https://github.com/reclaimchennai/tgsrtc
+Licence: ODbL 1.0; individual contents under DbCL 1.0 as described upstream.
+Full licence: ODbL-1.0.txt in this directory.
+
+Production data endpoints (exact allowlist in lib/asset-proxy.js):
+https://maps.reclaim.city/tgsrtc/data/stops.json
+https://maps.reclaim.city/tgsrtc/data/services.json
+https://maps.reclaim.city/tgsrtc/data/segs.json
+
+The local development/test snapshot was copied without modification from the
+source repository at commit a53ab2ae775c094b9c2c15b09449a652a0cad64c.
+Upstream JSON documents carry their own version identifiers.
+
+Upstream sources named by the repository include Open Data Telangana's TGSRTC
+GTFS, public TGSRTC Bus Tracking collected by reclaim.city, and OpenStreetMap
+roads routed with OSRM. See the website's Data & attribution panel for the
+complete credits, including Survey of India/DataMeet, OpenFreeMap/OpenMapTiles,
+and the original service's contributor acknowledgements.
+
+This is an independent, unofficial interface by MUQEET AHMED.
+Support: https://t.me/drkmuqeet

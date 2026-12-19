@@ -1,0 +1,13 @@
+{
+  "name": "tgsrtc-independent-map",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Independent unofficial TGSRTC live bus map interface by MUQEET AHMED",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": { "node": ">=20" }
+}

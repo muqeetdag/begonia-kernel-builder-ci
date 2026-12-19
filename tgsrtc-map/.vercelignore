@@ -1,0 +1,11 @@
+node_modules
+.git
+tests
+server.js
+README.md
+.vercel
+test-results
+playwright-report
+public/data/*.json
+public/vendor/maplibre/maplibre-gl.js
+public/vendor/maplibre/maplibre-gl.css
